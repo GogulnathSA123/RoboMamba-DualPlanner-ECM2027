@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+checkpoints/*
+!checkpoints/.gitkeep
+wandb/
+.env
+*.aux
+*.log
+*.out
+.DS_Store
