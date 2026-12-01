@@ -1,48 +1,56 @@
 # ==============================================================================
-# RoboMamba + DINOv2 + ACT Policy Configuration (Optimized for RTX 5090 32GB)
+# RoboMamba + DINOv2 + Dual-Planner Configuration (Portable GPU Training Stack)
 # Competition: Singapore Embodied AI Challenge for Manufacturing (ECM 2027)
-# Dataset: rocochallenge2025/ecm2027_sim_data
+# Official Dataset: sgeaichallenge/ecm2027_sim_data (galbot_success.hdf5)
 # ==============================================================================
 
 dataset:
-  repo_id: "rocochallenge2025/ecm2027_sim_data"
+  type: "hdf5"                                   # "hdf5" (recommended: sgeaichallenge/ecm2027_sim_data) or "lerobot"
+  data_dir: "./data/ecm2027"                     # Directory of unpacked galbot_success.hdf5 episodes
+  repo_id: "sgeaichallenge/ecm2027_sim_data"     # Official HF dataset repo
   revision: "main"
+  include_joint_vel: true                        # Include obs/joint_vel (77-D) in Planner 2 kinematics
+  include_eef_pose: true                         # Include obs/eef_pos (6-D) + obs/eef_quat (8-D) + gripper_pos (2-D)
+  frame_stride: 1                                # Subsample frames if needed (1 = full 30 Hz)
+  max_episodes: null                             # null = use all downloaded episodes
   cameras:
     - "observation.images.first_person_camera_rgb" # Head stereo cleanroom view
     - "observation.images.left_hand_camera_rgb"    # Left wrist eye-in-hand
     - "observation.images.right_hand_camera_rgb"   # Right wrist eye-in-hand
   state_key: "observation.state"
   action_key: "action"
-  raw_image_size: [480, 640, 3]                  # Native LeRobot recording resolution
-  model_input_size: [224, 224]                   # DINOv2 native patch input resolution
+  raw_image_size: [480, 640, 3]
+  model_input_size: [224, 224]
 
 model:
-  # --- Vision Backbone (DINOv2) ---
+  # --- Shared Vision Backbone (DINOv2 — runs once per frame) ---
   dino_backbone: "dinov2_vitb14"                 # ViT-Base (86M params, 768-dim tokens)
-  freeze_dino: true                              # Freeze DINOv2 for fast training & memory efficiency
+  freeze_dino: true                              # Freeze DINOv2 for fast training & low VRAM
 
   # --- Sequence & Policy Dimensions ---
   d_model: 768                                   # Match DINOv2 ViT-Base 768-dim output directly
-  n_mamba_layers: 6                              # 6 Mamba SSM layers for long temporal chamber context
+  n_mamba_layers: 6                              # 6 Mamba SSM layers in Planner 2
   chunk_size: 32                                 # Action prediction horizon (32 timesteps ~ 1.07s at 30Hz)
   latent_dim: 32                                 # CVAE style latent dimension
   kl_weight: 10.0                                # Beta-VAE KL divergence regularization weight
 
-  # --- GalBot-Mobile Dimensions (Competition Specific) ---
-  state_dim: 77                                  # Full kinematic proprioception (Planner 2: joints, vels, EEF)
+  # --- GalBot-Mobile Dimensions (Auto-synced from HDF5 on load!) ---
+  # HDF5 default: joint_pos(77)+joint_vel(77)+eef_pos(6)+eef_quat(8)+gripper_pos(2) = 170
+  # HDF5 joint_targets/joint_effort_target = 308
+  state_dim: 170                                 # Kinematic state fed to Planner 2 (auto-overridden from dataset)
+  force_dim: 308                                 # Joint effort/force fed ONLY to Planner 1 (auto-overridden from dataset)
   action_dim: 20                                 # 7 L-Arm Pose + 7 R-Arm Pose + 2 Grippers [14,15] + 4 Wheels [16..19]
 
   # --- Modality-Split Dual-Planner Configuration (Force-Visual Planner 1 + Kinematic Planner 2) ---
   use_dual_planner: true                         # Enable Force-Visual Planner 1 + Kinematic RoboMamba-ACT Planner 2
-  force_dim: 20                                  # Joint force / torque channels fed exclusively to Planner 1
-  force_indices: null                            # Optional: list of indices if forces are packed inside observation.state
+  force_indices: null                            # Optional: indices if forces are inside state (null = dedicated HDF5 effort stream)
   kinematic_indices: null                        # Optional: subset of state indices for Planner 2 (null = full state)
   subgoal_dim: 64                                # Continuous subgoal latent dimension conditioned into Planner 2
   num_stages: 6                                  # 6 official ECM 2027 Chamber Service subtasks
   n_planner_layers: 2                            # Mamba SSM layers in Planner 1 temporal brain
   planner_history_window: 16                     # Macro-step temporal context window for Planner 1
   keyframe_horizon: 64                           # Max lookahead steps for physical 20-D keyframe target
-  replan_stride: 8                               # Planner 1 macro-replanning cadence (also triggers on force spikes)
+  replan_stride: 8                               # Planner 1 macro-replanning cadence (also triggers immediately on force spikes)
   force_spike_threshold: 2.5                     # L2 delta-force impulse threshold triggering immediate Planner 1 update
   completion_threshold: 0.75                     # Subgoal completion probability to advance stage
   flush_ensemble_on_transition: true             # Flush Planner 2 temporal ensemble buffer on phase boundaries
@@ -58,23 +66,29 @@ gripper:
   indices: [14, 15]                              # Verified GalBot-Mobile Left (14) & Right (15) gripper channels
 
 training:
-  # --- RTX 5090 Throughput Optimization ---
-  batch_size: 64                                 # Fits comfortably within ~18-22GB of 32GB VRAM
-  num_epochs: 600                                # 600 epochs * ~196 steps/epoch ≈ 117,600 gradient steps
-  learning_rate: 2.0e-4                          # Tuned learning rate for batch_size=64 with AdamW
-  weight_decay: 1.0e-4                           # Prevents overfitting on 100 demonstration episodes
-  warmup_epochs: 15                              # Linear warmup to prevent early CVAE divergence
+  # --- GPU Throughput Optimization (Override via CLI for any GPU: --batch_size 32, etc.) ---
+  batch_size: 64                                 # RTX 5090 32GB: 64 | RTX 4090 24GB: 32-48 | RTX 3080 10GB: 16
+  num_epochs: 300                                # Full convergence on multi-episode HDF5 data
+  learning_rate: 2.0e-4                          # Tuned learning rate for AdamW
+  weight_decay: 1.0e-4                           # Prevents overfitting
+  warmup_epochs: 10                              # Linear warmup for stable CVAE + Planner 1 convergence
   lr_schedule: "cosine"                          # Cosine decay to 1e-6
 
   # --- System & Precision ---
   device: "cuda"
-  precision: "bfloat16"                          # RTX 5090 Blackwell native BF16 tensor core acceleration
+  precision: "bfloat16"                          # Auto-falls back to fp16 if GPU lacks bf16, or fp32 on CPU
   num_workers: 8                                 # Parallel PyTorch dataloader worker threads
   pin_memory: true
-  save_dir: "checkpoints/ecm2027_rtx5090"
-  save_every_epochs: 50                          # Periodic checkpoint frequency
+  save_dir: "checkpoints/ecm2027_dual_planner"
+  save_every_epochs: 25                          # Periodic checkpoint snapshot frequency
+  plot_freq_epochs: 20
+
+wandb:
+  enabled: true                                  # Pass --no_wandb on fresh PCs without W&B login
+  project: "RoboMamba_DualPlanner_ECM2027"
 
 hub:
-  push_to_hub: false                             # Set true to sync checkpoints to your HF account
-  repo_id: "Gogul99/RoboMamba_DINO_ACT_ECM2027"
+  push_to_hub: false                             # Set true after running `hf auth login`
+  keep_local_checkpoints: true
+  repo_id: "Gogul99/RoboMamba_DualPlanner_ECM2027"
   private: true

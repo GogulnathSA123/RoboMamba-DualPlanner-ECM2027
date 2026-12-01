@@ -52,29 +52,44 @@ RoboMamba-DualPlanner-ECM2027/
 
 ---
 
-## Quick Start
+## Quick Start on a Remote GPU Training PC (RTX 5090 / 4090 / A100)
 
-### 1. Train Joint Dual-Planner (RTX 5090 / CUDA)
+### 1. Clone & One-Click Environment Setup
 ```bash
-python train.py --config config_rtx5090.yaml
-```
-*If your dataset contains a dedicated joint-force column, set `dataset.force_key` in `config_rtx5090.yaml` (or set `model.force_indices` if packed inside `observation.state`).*
-
-### 2. Run Inference Sanity Benchmark
-```bash
-python test_inference.py --config config_rtx5090.yaml
+git clone https://github.com/GogulnathSA123/RoboMamba-DualPlanner-ECM2027.git
+cd RoboMamba-DualPlanner-ECM2027
+bash setup_training_pc.sh
 ```
 
-### 3. 1-Click Docker Inference
+### 2. Download Official HDF5 Demonstrations (`sgeaichallenge/ecm2027_sim_data`)
+> **Note:** Uses the official `galbot_success.hdf5` files directly (which contain `joint_targets/joint_effort_target` `(T, 308)` for Planner 1 + full `obs/joint_pos`, `obs/joint_vel`, `obs/eef_pos`, `obs/eef_quat`, `obs/gripper_pos` for Planner 2) and automatically avoids the broken `batch2` LeRobot zip copy.
+
 ```bash
+# Start with 20 episodes from batch1 (saves disk by removing .tar.gz after unpacking):
+python scripts/download_ecm2027_data.py --batch batch1 --num_episodes 20 --out_dir ./data/ecm2027 --delete_archives
+
+# Or download all 173 episodes from batch1:
+python scripts/download_ecm2027_data.py --batch batch1 --num_episodes -1 --out_dir ./data/ecm2027 --delete_archives
+```
+
+### 3. Launch Dual-Planner Training
+```bash
+# RTX 5090 (32GB VRAM) — full batch_size=64, BF16 AMP:
+python train.py --config config_rtx5090.yaml --data_dir ./data/ecm2027 --no_wandb
+
+# RTX 4090 (24GB VRAM) — adjust batch size via CLI:
+python train.py --config config_rtx5090.yaml --data_dir ./data/ecm2027 --batch_size 32 --no_wandb
+
+# Resume from checkpoint:
+python train.py --config config_rtx5090.yaml --data_dir ./data/ecm2027 --resume checkpoints/ecm2027_dual_planner/latest_model.pt
+```
+*(Remove `--no_wandb` once `wandb login` is configured on the GPU PC.)*
+
+### 4. Run Inference Benchmark / Docker / Isaac Sim Eval
+```bash
+python test_inference.py --config config_rtx5090.yaml --checkpoint checkpoints/ecm2027_dual_planner/best_model.pt
+# Or 1-click Docker:
 bash run_docker.sh
-```
-
-### 4. ECM 2027 Isaac Sim Evaluation Track Integration
-```bash
-cp robomamba_policy.py /path/to/ecm2027_sim_track/policy/
-cd /path/to/ecm2027_sim_track
-bash scripts/run_policy_eval.sh configs/evaluation/robomamba_eval.yml
 ```
 
 ---
